@@ -201,6 +201,8 @@ private:
     void reload_packages() override;
     void toggle_fertility() override;
     void toggle_fullscreen() override;
+    void toggle_pad_mouse() override;
+    void refresh_display();  ///< the settings window, when it is open, shows what changed beside it
     void toggle_pause_video() override;
     void cycle_weather() override;
     void cycle_hour() override;
@@ -765,6 +767,9 @@ private:
     void load_cursors();
     /// Arrow, target while something waits for a click on the map, none during a full-screen video.
     void update_cursor(bool video_full_screen);
+    /// The cursor as part of the frame, where the system shows none for a pointer that the controller
+    /// moves (phones and handhelds with fingers: SDL cannot move their pointer).
+    void draw_cursor();
     void open_multiplayer_menu();
     /// The multiplayer menu: its model, what it asked for, the search on the local network.
     void apply_multiplayer_menu();
@@ -1151,6 +1156,9 @@ private:
     /// background has the zoom level shown, instead of standing still for seconds (FB-11).
     bool m_graphics_reloading = false;
     annokit::platform::MouseCursors m_cursors;  ///< the original's arrow and target
+    annokit::platform::MouseCursors::Shape m_cursor_shape = annokit::platform::MouseCursors::Shape::Arrow;
+    /// For draw_cursor(), the arrow and the target: their dark and their light pixels, from the hot spot.
+    std::array<std::array<std::vector<SDL_FRect>, 2>, 2> m_cursor_pixels;
     /// Season-independent CPU bases and parked GPU renderers (holding only static pages after
     /// drop_other_seasons()), kept so season transitions only rebuild/upload seasonal pages.
     /// Declared before m_graphics / m_incoming so reverse destruction destroys staging renderers
@@ -1351,6 +1359,7 @@ private:
     /// Mouse and keys on the map, the selection (after the window, the sound and the panel).
     std::unique_ptr<MapInput> m_input;
     GamepadInput m_gamepad;                      ///< controllers as mouse and keys (gamepad.hpp)
+    bool m_controller = false;                   ///< one is connected, as the settings window shows it
     bool m_between_steps = false;                ///< the game is whole: on_background() may keep it
     TouchInput m_touch;                          ///< fingers as the mouse (touch_gestures.hpp)
     bool m_plan_possible = false;                ///< something of the build preview can be built (this frame)
