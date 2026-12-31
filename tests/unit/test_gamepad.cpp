@@ -627,6 +627,13 @@ TEST_CASE("gamepad: left and right move a slider to its next value, and not past
     ui::begin_pointer_targets(301, 201);
     (void)form.mouse(1, 1, false);
     CHECK((ui::pointer_step_at(417, 225, true) == std::pair{417, 225}));
+    // Left between two steps by the mouse: to the next whole one either way.
+    form.clear();
+    form.slider(1, ui::Rect{10, 20, 114, 10}, 0.84, true, 0.1);
+    ui::begin_pointer_targets(301, 201);
+    (void)form.mouse(1, 1, false);
+    CHECK((ui::pointer_step_at(401, 225, true) == std::pair{407, 225}));
+    CHECK((ui::pointer_step_at(401, 225, false) == std::pair{397, 225}));
 }
 
 TEST_CASE("gamepad: down a menu's buttons, not into the list beside them") {
@@ -635,6 +642,28 @@ TEST_CASE("gamepad: down a menu's buttons, not into the list beside them") {
         {120, 422, 329, 57}, {120, 478, 329, 71}, {120, 565, 329, 71}, {508, 517, 430, 25}, {508, 542, 430, 25}};
     CHECK((app::pad_navigate(284, 513, PadDirection::Down, menu) == std::pair{284, 600}));
     CHECK((app::pad_navigate(284, 600, PadDirection::Up, menu) == std::pair{284, 513}));
+}
+
+TEST_CASE("gamepad: up and down stay out of a list beside the last button") {
+    // The main menu's button is the last; right of it a list and its arrows, both going on further down.
+    const std::vector<ui::Rect> menu{{120, 478, 329, 71}, {120, 565, 329, 71}, {508, 592, 430, 25}, {508, 617, 430, 25},
+                                     {508, 642, 430, 25}, {956, 600, 50, 54},  {956, 670, 50, 54}};
+    CHECK(!app::pad_navigate(284, 600, PadDirection::Down, menu));
+    CHECK((app::pad_navigate(284, 600, PadDirection::Right, menu) == std::pair{723, 604}));
+    CHECK((app::pad_navigate(723, 629, PadDirection::Down, menu) == std::pair{723, 654}));
+    // The list at its top has only the arrow down, which lies beside its rows.
+    std::vector<ui::Rect> top = menu;
+    top.erase(top.begin() + 5);
+    top.push_back({508, 667, 430, 25});
+    CHECK(!app::pad_navigate(284, 600, PadDirection::Down, top));
+    // A button near the one above it, before the column beside them both: down goes to it.
+    const std::vector<ui::Rect> near{{300, 100, 100, 30}, {410, 140, 30, 30}, {600, 90, 200, 30}, {600, 140, 200, 30}};
+    CHECK((app::pad_navigate(350, 115, PadDirection::Down, near) == std::pair{425, 155}));
+    // Where left and right turn a page, down is the only way there.
+    CHECK(app::pad_navigate(284, 600, PadDirection::Down, menu, false));
+    // A grid whose last row is shorter: down to its last button.
+    const std::vector<ui::Rect> grid{{0, 0, 40, 20}, {50, 0, 40, 20}, {0, 30, 40, 20}};
+    CHECK((app::pad_navigate(70, 10, PadDirection::Down, grid) == std::pair{20, 40}));
 }
 
 TEST_CASE("gamepad: in a window the D-pad held steps on") {
