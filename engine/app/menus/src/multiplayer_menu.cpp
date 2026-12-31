@@ -34,6 +34,7 @@ constexpr Id kCode = 11;
 constexpr Id kCodePassword = 12;  ///< the same text as kJoinPassword
 constexpr Id kJoinCode = 13;
 constexpr Id kWatchCode = 14;
+constexpr Id kOnline = 15;
 constexpr Id kBrowseRow = 100;  ///< + row
 constexpr std::size_t kBrowseRows = 14;
 // Creating
@@ -61,6 +62,7 @@ constexpr Id kHostSpeed = 56;
 constexpr Id kSpectatorChat = 57;
 constexpr Id kSpectatorSpeed = 58;
 constexpr Id kInternet = 59;
+constexpr Id kListed = 73;
 constexpr Id kListRow = 200;  ///< + row
 constexpr std::size_t kListRows = 11;
 // The lobby
@@ -293,7 +295,8 @@ MultiplayerMenu::MultiplayerMenu(ui::FormStyle style) : m_form(style), m_setting
 }
 
 void MultiplayerMenu::open(std::string notice) {
-    m_screen = Screen::Browse;
+    m_screen = m_from_online ? Screen::Online : Screen::Browse;
+    m_online.open();
     m_notice = std::move(notice);
     m_form.set_focus(std::nullopt);
     m_name_known = false;  // the name from the settings again
@@ -314,6 +317,14 @@ void MultiplayerMenu::show_lobby() {
     m_chat_back = 0;
     m_chat_newest = 0;
     m_form.set_focus(kChat);  // the keys go to the chat
+}
+
+void MultiplayerMenu::show_online() {
+    m_screen = Screen::Online;
+    m_from_online = true;
+    m_notice.clear();
+    m_online.open();
+    m_form.set_focus(std::nullopt);
 }
 
 std::vector<ui::DrawItem> MultiplayerMenu::draw(const MultiplayerModel& model,
@@ -362,6 +373,11 @@ bool MultiplayerMenu::wheel(const MultiplayerModel& model, std::int32_t notches)
             m_chat_back = last - ui::wheel_scroll(first, count, m_chat_rows, notches);
             return true;
         }
+        case Screen::Online:
+            if (model.online != nullptr) {
+                m_online.wheel(*model.online, m_mouse_x, m_mouse_y, notches);
+            }
+            return true;
         case Screen::Connecting:
         case Screen::Settings:
             break;
@@ -411,7 +427,9 @@ std::vector<MultiplayerEvent> MultiplayerMenu::mouse(const MultiplayerModel& mod
         // A click beside the fields ends typing (the chat line stays open). The mouse only moving
         // away keeps it: the keys go to the field clicked until Enter, Escape or another click.
         if (const auto under = m_form.hovered(); !under || field_text(*under) == nullptr) {
-            if (m_screen != Screen::Lobby) {
+            if (m_screen == Screen::Online && model.online != nullptr) {
+                m_form.set_focus(m_online.resting_field(*model.online));
+            } else if (m_screen != Screen::Lobby) {
                 m_form.set_focus(std::nullopt);
             }
         }
@@ -452,6 +470,11 @@ void MultiplayerMenu::layout(const MultiplayerModel& model) {
             break;
         case Screen::Settings:
             break;  // the start dialog's own form
+        case Screen::Online:
+            if (model.online != nullptr) {
+                m_online.layout(*model.online, m_chat_font, m_notice);
+            }
+            break;
     }
 }
 
@@ -574,7 +597,12 @@ void MultiplayerMenu::layout_browse(const MultiplayerModel& model) {
         layout_join_panel(84, {MpText::Internet, MpText::InviteCode, kCode, kCodePassword, kJoinCode, kWatchCode},
                           m_code, annokit::net::parse_room_code(m_code).has_value());
         layout_join_panel(336, direct, m_address, address);
-        f.button(kCreate, Rect{700, 600, 284, 56}, tr(MpText::CreateGame), true, true);
+        if (model.online != nullptr) {
+            f.button(kOnline, Rect{700, 578, 284, 44}, ui::tr("online.title"), true, true);
+            f.button(kCreate, Rect{700, 626, 284, 44}, tr(MpText::CreateGame));
+        } else {
+            f.button(kCreate, Rect{700, 600, 284, 56}, tr(MpText::CreateGame), true, true);
+        }
     } else {
         layout_join_panel(84, direct, m_address, address);
         f.button(kCreate, Rect{700, 340, 284, 56}, tr(MpText::CreateGame), true, true);
@@ -682,7 +710,13 @@ void MultiplayerMenu::layout_create(const MultiplayerModel& model) {
     if (model.internet) {
         check(kInternet, MpText::OverInternet, m_setup.internet);
     }
-    check(kLan, MpText::ShowOnLan, m_setup.lan && !internet, !internet);
+    if (internet && model.online != nullptr) {
+        const bool signed_in = model.online->state == OnlineService::State::SignedIn;
+        f.check(kListed, Rect{668, y, 304, 30}, ui::tr("online.list_game"), m_setup.listed && signed_in, signed_in);
+        y += 30;
+    } else {
+        check(kLan, MpText::ShowOnLan, m_setup.lan && !internet, !internet);
+    }
     check(kJoinRunning, MpText::AllowJoinRunning, m_setup.join_running);
     check(kSpectators, MpText::AllowSpectators, m_setup.spectators);
     check(kSpectatorChat, MpText::AllowSpectatorChat, m_setup.spectators_chat, m_setup.spectators);
@@ -696,7 +730,9 @@ void MultiplayerMenu::layout_create(const MultiplayerModel& model) {
         settings_button(532, m_setup.game_settings(), true);
     }
     if (internet) {
-        f.paragraph(Rect{664, 610, 312, 54}, tr(MpText::InternetHint), Tone::Dim);
+        const bool listed =
+            model.online != nullptr && m_setup.listed && model.online->state == OnlineService::State::SignedIn;
+        f.paragraph(Rect{664, 610, 312, 54}, listed ? ui::tr("online.list_hint") : tr(MpText::InternetHint), Tone::Dim);
     } else {
         f.label(Rect{664, 620, 150, 34}, tr(MpText::Port), Align::Left, Tone::Dim);
         f.field(kPort, Rect{820, 620, 152, 34}, m_port_text);
@@ -1138,6 +1174,44 @@ std::optional<MultiplayerEvent> MultiplayerMenu::code_event(bool watch) const {
     return e;
 }
 
+void MultiplayerMenu::open_create() {
+    m_screen = Screen::Create;
+    if (m_setup.title.empty() || m_setup.title == m_auto_title) {
+        // The suggestion follows the name until the person types a title of their own.
+        m_auto_title = tr(MpText::DefaultTitle, m_name);
+        m_setup.title = m_auto_title;
+    }
+}
+
+void MultiplayerMenu::online_event(OnlineEvent event, std::vector<MultiplayerEvent>& out) {
+    using Kind = OnlineEvent::Kind;
+    if (event.kind == Kind::Back) {
+        m_screen = Screen::Browse;
+        m_from_online = false;
+        m_form.set_focus(std::nullopt);
+        return;
+    }
+    if (event.kind == Kind::Create) {
+        m_setup.internet = true;
+        m_setup.listed = true;
+        open_create();
+        m_form.set_focus(std::nullopt);
+        return;
+    }
+    MultiplayerEvent e;
+    if (event.kind == Kind::Join) {
+        e.kind = MultiplayerEvent::Kind::Join;
+        e.address = std::move(event.text);
+        e.code = true;
+        e.password = std::move(event.password);
+        e.watch = event.watch;
+    } else {
+        e.kind = MultiplayerEvent::Kind::Online;
+        e.online = std::move(event);
+    }
+    out.push_back(std::move(e));
+}
+
 void MultiplayerMenu::click(const MultiplayerModel& model, Id id, std::vector<MultiplayerEvent>& out) {
     if (field_text(id) != nullptr) {
         m_form.set_focus(id);
@@ -1170,12 +1244,9 @@ void MultiplayerMenu::click(const MultiplayerModel& model, Id id, std::vector<Mu
                     out.push_back(std::move(*e));
                 }
             } else if (id == kCreate) {
-                m_screen = Screen::Create;
-                if (m_setup.title.empty() || m_setup.title == m_auto_title) {
-                    // The suggestion follows the name until the person types a title of their own.
-                    m_auto_title = tr(MpText::DefaultTitle, m_name);
-                    m_setup.title = m_auto_title;
-                }
+                open_create();
+            } else if (id == kOnline && model.online != nullptr) {
+                show_online();
             } else if (id == kBrowseUp) {
                 m_browse_first -= std::min(m_browse_first, kBrowseRows);
             } else if (id == kBrowseDown) {
@@ -1196,7 +1267,7 @@ void MultiplayerMenu::click(const MultiplayerModel& model, Id id, std::vector<Mu
         case Screen::Create: {
             using Kind = HostSetup::Kind;
             if (id == kCreateBack) {
-                m_screen = Screen::Browse;
+                (void)back();
             } else if (id == kKindEndless || id == kKindScenario || id == kKindSavegame) {
                 const Kind kind = id == kKindEndless    ? Kind::Endless
                                   : id == kKindScenario ? Kind::Scenario
@@ -1217,6 +1288,8 @@ void MultiplayerMenu::click(const MultiplayerModel& model, Id id, std::vector<Mu
                 m_seed_text = std::to_string(m_setup.seed);
             } else if (id == kInternet) {
                 m_setup.internet = !m_setup.internet;
+            } else if (id == kListed) {
+                m_setup.listed = !m_setup.listed;
             } else if (id == kLan) {
                 m_setup.lan = !m_setup.lan;
             } else if (id == kJoinRunning) {
@@ -1255,6 +1328,8 @@ void MultiplayerMenu::click(const MultiplayerModel& model, Id id, std::vector<Mu
                 setup.seed = number(m_seed_text).value_or(m_setup.seed);
                 setup.port = static_cast<std::uint16_t>(number(m_port_text).value_or(net::kDefaultPort));
                 setup.internet = setup.internet && model.internet;
+                setup.listed = setup.listed && setup.internet && model.online != nullptr &&
+                               model.online->state == OnlineService::State::SignedIn;
                 if (setup.title.empty()) {
                     setup.title = tr(MpText::DefaultTitle, m_name);
                 }
@@ -1361,6 +1436,16 @@ void MultiplayerMenu::click(const MultiplayerModel& model, Id id, std::vector<Mu
             break;
         case Screen::Settings:
             break;  // the start dialog answers in mouse()
+        case Screen::Online:
+            if (model.online != nullptr) {
+                m_notice.clear();
+                auto e = m_online.click(*model.online, id);
+                m_form.set_focus(m_online.resting_field(*model.online));
+                if (e) {
+                    online_event(std::move(*e), out);
+                }
+            }
+            break;
     }
 }
 
@@ -1372,7 +1457,11 @@ std::optional<MultiplayerEvent> MultiplayerMenu::back() {
             e.kind = MultiplayerEvent::Kind::Close;
             return e;
         case Screen::Create:
-            m_screen = Screen::Browse;
+            if (m_from_online) {
+                show_online();
+            } else {
+                m_screen = Screen::Browse;
+            }
             return std::nullopt;
         case Screen::Lobby:
             if (m_banner_seat) {
@@ -1389,6 +1478,12 @@ std::optional<MultiplayerEvent> MultiplayerMenu::back() {
                 close_settings();
             }
             return std::nullopt;
+        case Screen::Online:
+            if (!m_online.back()) {
+                m_screen = Screen::Browse;
+                m_from_online = false;
+            }
+            return std::nullopt;
     }
     return std::nullopt;
 }
@@ -1401,6 +1496,9 @@ void MultiplayerMenu::close_settings() {
 }
 
 std::string* MultiplayerMenu::field_text(Id id) {
+    if (m_screen == Screen::Online) {
+        return m_online.field_text(id);
+    }
     switch (id) {
         case kName:
             return m_screen == Screen::Browse ? &m_name : nullptr;
@@ -1427,6 +1525,9 @@ std::string* MultiplayerMenu::field_text(Id id) {
 }
 
 std::size_t MultiplayerMenu::field_limit(Id id) const {
+    if (m_screen == Screen::Online) {
+        return OnlineMenu::field_limit(id);
+    }
     switch (id) {
         case kName:
             return net::kMaxNameLength;
@@ -1474,6 +1575,14 @@ std::vector<MultiplayerEvent> MultiplayerMenu::key(const MultiplayerModel& model
         return out;
     }
     if (m_form.edit(*s, key)) {
+        return out;
+    }
+    if (m_screen == Screen::Online && model.online != nullptr && (key == 9 || key == 13)) {
+        if (key == 9) {
+            m_online.next_field(*focus);
+        } else if (auto e = m_online.enter(*model.online, *focus)) {
+            online_event(std::move(*e), out);
+        }
         return out;
     }
     switch (key) {
@@ -1532,7 +1641,6 @@ std::vector<MultiplayerEvent> MultiplayerMenu::key(const MultiplayerModel& model
         e.text = m_name;
         out.push_back(std::move(e));
     }
-    (void)model;
     return out;
 }
 
