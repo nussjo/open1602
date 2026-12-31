@@ -917,6 +917,7 @@ void Engine::recruit(AiPlayer& p) {
                 for (std::size_t i = 0; i < b.slots.size(); ++i) {
                     if (b.slots[i].figure != 0 && !b.slots[i].training) {
                         if (rivals() && !way_out(p, island, e)) {
+                            open_way(p, island, e);
                             break;  // the units stay in the castle
                         }
                         const WorldIsland& isl = island_of(island);
@@ -1107,7 +1108,9 @@ void Engine::recruit(AiPlayer& p) {
         // k < (army - 8) * 0.006 * (40 or 15), in integers (ADR 0004: no floating point in the game's
         // decisions). Equal to the floating point form for every army below 433 units.
         const std::uint64_t f = std::uint64_t{army - 8} * 6U * (has_population(*c, 0, 100) ? 40U : 15U);
-        if (std::uint64_t{k} * 1000U < f && soldiers_near(p.player, *home_c, 8, 16).size() >= 8) {
+        // Pressing an enemy team, colonies get a guard only: the army is wanted for the attacks.
+        const bool guarded = k >= kColonyGuard && presses_team_enemy(p);
+        if (!guarded && std::uint64_t{k} * 1000U < f && soldiers_near(p.player, *home_c, 8, 16).size() >= 8) {
             if (Ship* ship = best_armed_ship(p, Target::city_of(home_c->island, home_c->index), 1)) {
                 ship_send(p, *ship, Target::city_of(home_c->island, home_c->index), 1, city_param(*c));
             }
