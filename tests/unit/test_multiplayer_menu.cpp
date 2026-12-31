@@ -94,7 +94,8 @@ TEST_CASE("multiplayer menu: every text in both languages, with its value") {
         CHECK(german.find(key) != nullptr);
     }
     CHECK(app::mp_text(MpText::PlayerJoined, "Anna") == "Anna joined.");
-    CHECK(app::mp_text(MpText::HostLeftSaved, "hostleft.o1602").find("hostleft.o1602") != std::string::npos);
+    CHECK(app::mp_text(MpText::HostLeftSaved, app::mp_text(MpText::HostLeftName))
+              .find(app::mp_text(MpText::HostLeftName)) != std::string::npos);
     CHECK(app::mp_text(MpText::HostMoved, "Anna").find("Anna") != std::string::npos);
     CHECK(!app::mp_text(net::RefuseReason::Kicked).empty());
     CHECK(!app::mp_text(net::EndReason::HostLeft).empty());
@@ -382,6 +383,23 @@ TEST_CASE("multiplayer menu: the mouse wheel scrolls the scenarios of a game bei
     CHECK(!find_text(menu, model, "Karte 8").has_value());
     CHECK(menu.wheel(model, 50));  // up, not before the first
     CHECK(find_text(menu, model, "Karte 0").has_value());
+}
+
+TEST_CASE("multiplayer menu: savegames of one name differ by the time played, which the lobby does not name") {
+    MultiplayerMenu menu(ui::FormStyle{});
+    app::MultiplayerModel model;
+    model.name = "Bernd";
+    model.savegames = {{0, "lastgame", ""}, {2, "Without the host", "0:10"}, {5, "Without the host", "1:25"}};
+    menu.open();
+    CHECK(click(menu, model, "Create game").empty());
+    CHECK(click(menu, model, "Savegame").empty());
+    CHECK(find_text(menu, model, "lastgame").has_value());
+    CHECK(click(menu, model, "Without the host  (1:25)").empty());
+    const auto events = click(menu, model, "Open lobby");
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].setup.kind == app::HostSetup::Kind::Savegame);
+    CHECK(events[0].setup.slot == 5);
+    CHECK(events[0].setup.file_name == "Without the host");
 }
 
 TEST_CASE("multiplayer menu: the mouse wheel scrolls the lobby's chat, which holds still for new lines") {
