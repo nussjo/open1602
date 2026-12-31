@@ -8,10 +8,12 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -538,12 +540,14 @@ int cmd_bench(const Args& args) {
         const auto ai = args.options.find("--ai");
         const auto reveal = args.options.find("--reveal");
         const bool reveal_resources = args.flag("--reveal-resources");
-        // --victory-islands N, --victory-computers 0|1, --victory-all 0|1: a new world's victory
-        // conditions of an endless game (the islands share), to measure the computers against them.
+        // --victory-islands N, --victory-eliminate 0|1, --victory-computers 0|1, --victory-all 0|1: a new
+        // world's victory conditions of an endless game (the islands share, all opponents), to measure the computers
+        // against them.
         const auto victory_islands = args.number("--victory-islands");
         const auto victory_computers = args.number("--victory-computers");
         const auto victory_all = args.number("--victory-all");
-        const bool victory = victory_islands || victory_computers || victory_all;
+        const auto victory_eliminate = args.number("--victory-eliminate");
+        const bool victory = victory_eliminate || victory_islands || victory_computers || victory_all;
         if ((cities != args.options.end() || ai != args.options.end() || reveal != args.options.end() ||
              reveal_resources || victory) &&
             !world->saved_rules()) {
@@ -564,6 +568,9 @@ int cmd_bench(const Args& args) {
             if (victory_islands) {
                 r.victory.islands_percent = static_cast<std::uint8_t>(std::min<std::size_t>(*victory_islands, 100));
             }
+            if (victory_eliminate) {
+                r.victory.eliminate = *victory_eliminate != 0;
+            }
             if (victory_computers) {
                 r.victory.computers = *victory_computers != 0;
             }
@@ -571,6 +578,17 @@ int cmd_bench(const Args& args) {
                 r.victory.all = *victory_all != 0;
             }
             world->set_saved_rules(r);
+        }
+        // --teams 1,1,2,2: the fixed teams of the settler players in the order of their slots.
+        if (const auto teams = args.options.find("--teams"); teams != args.options.end()) {
+            std::istringstream list{std::string(teams->second)};
+            std::string team;
+            for (std::size_t i = 0; i < world->players().size(); ++i) {
+                sim::Player* p = world->player(static_cast<sim::PlayerId>(i));
+                if (p != nullptr && p->role != sim::PlayerRole::Neutral && std::getline(list, team, ',')) {
+                    p->team = static_cast<std::uint8_t>(std::clamp(std::atoi(team.c_str()), 0, 255));
+                }
+            }
         }
         simulation.emplace(*world, *buildings, *figures);
         // Resume before even --reload-at 0, without advancing the simulation by a tick.

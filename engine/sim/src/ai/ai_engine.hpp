@@ -1789,7 +1789,7 @@ private:
     /// Open1602 (feedback 18, D1): whether `a` storms the nest of `pirates` on `island`: it has a
     /// city there, the pirates harmed it lately, and its soldiers there suffice (raid_strong).
     [[nodiscard]] bool pirate_raid_pays(const AiPlayer& a, std::uint16_t island, PlayerId pirates) const;
-    /// What a landing on `c` goes for: its markets, or its Kontor when it has none (origins).
+    /// What a landing on `c` goes for: its markets, or its Kontor's tiles when it has none.
     [[nodiscard]] std::vector<std::pair<std::int32_t, std::int32_t>> attack_targets(const City& c) const;
     /// Open1602: the tiles of `island` from which `p`'s soldiers get to the tiles `from` as way_in
     /// takes them (open land, trees, `owner`'s buildings and walls), one flag per tile.
@@ -1856,7 +1856,9 @@ private:
     [[nodiscard]] std::optional<Target> surprise_beach(const AiPlayer& p, const City& t) const;
     /// Whether the rules keep the computers from starting a war on `b`, another computer
     /// (Rules::computer_wars off).
-    [[nodiscard]] bool spares(PlayerId b) const;
+    [[nodiscard]] bool spares(const AiPlayer& p, PlayerId b) const;
+    /// Whether it presses a player of another fixed team (Player::team).
+    [[nodiscard]] bool presses_team_enemy(const AiPlayer& p) const;
     [[nodiscard]] bool surprise_target(const AiPlayer& p, PlayerId b) const;
     /// The peace after a war before the next: kWarRestMs, the aggressor's by level (kAggressorRestMinutes).
     [[nodiscard]] std::uint64_t war_rest_ms(const AiPlayer& p) const;

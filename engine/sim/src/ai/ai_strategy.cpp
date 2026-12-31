@@ -99,6 +99,12 @@ StanceStep stance_step(const StanceInput& in) {
     if (in.allied) {
         return {stance::kPartner, "allied"};  // an ally is neither pressed nor fought
     }
+    if (in.team_enemy) {
+        // The war of two teams never ends: pressed as soon as it is near and weaker, unarmed ones too.
+        const bool weaker =
+            in.near && in.own != 0 && std::uint64_t{in.own} * 100U >= std::uint64_t{in.theirs} * in.press;
+        return {weaker ? stance::kPressure : stance::kHostile, "enemy team"};
+    }
     if (in.mood < kHostileMood) {
         return {stance::kHostile, "hostile"};
     }
@@ -305,9 +311,11 @@ void Engine::plan_strategy(AiPlayer& p) {
         }
         StanceInput in;
         in.allied = d.allied(p.player, b);
+        in.team_enemy = team_enemies(m_world, p.player, b);
         in.trade_partner = rel.trade == Treaty::Signed && st.character == character::kTrader;
         in.mood = mood;
-        in.near = near;
+        // An enemy team is fought wherever the computer knows a city of it.
+        in.near = near || (in.team_enemy && !view(p).seen_cities(b).empty());
         in.own = own;
         in.theirs = theirs;
         in.press = press;
@@ -602,7 +610,8 @@ void Engine::end_war(AiPlayer& p, const char* why) {
             }
         }
     }
-    if (m_world.player(b) != nullptr && m_world.diplomacy().relation(p.player, b).peace == Treaty::None) {
+    if (m_world.player(b) != nullptr && m_world.diplomacy().relation(p.player, b).peace == Treaty::None &&
+        !teams_bind(m_world, p.player, b)) {
         DiplomacyOrder o;
         o.player = p.player;
         o.partner = b;
@@ -647,7 +656,7 @@ void Engine::war_plan(AiPlayer& p, bool broke) {
         // Open1602: the aggressor can be appeased (tribute): it offers peace once it likes its
         // target well enough, and signs the target's offer then (diplomacy). Its own offer stands
         // with no attack on the target until it is signed (target_scan); a computer signs it.
-        if (aggressor(p)) {
+        if (aggressor(p) && !team_enemies(m_world, p.player, st.war_target)) {
             const PlayerId b = st.war_target;
             const std::int32_t mood = m_world.diplomacy().mood(m_world, p.player, b, 0, now_ms(), false);
             if (mood >= kAggressorPeaceMood) {
@@ -716,7 +725,9 @@ void Engine::war_plan(AiPlayer& p, bool broke) {
             // cash lasts to the next look, until kAggressorSettleFails looks in a row without
             // progress: its own mobilising made the colony's budget fail. Solvent now, by the test
             // of a look without progress (short_of_gold after war_fails).
-            if (rivals() && !war_settles(settle_room(p), war_colony_affordable(p))) {
+            // An enemy team is fought to be razed, whoever settles there afterwards.
+            if (rivals() && !team_enemies(m_world, p.player, st.war_target) &&
+                !war_settles(settle_room(p), war_colony_affordable(p))) {
                 const Budget b = gold_budget(p);
                 if (settle_grace(aggressor(p), st.war_fails, war_carried(p), short_of_gold(p), b.cash, b.net,
                                  kLookMinutes)) {
@@ -738,8 +749,10 @@ void Engine::war_plan(AiPlayer& p, bool broke) {
         stage_attack(p);
         return;
     }
-    const bool willing =
-        st.character == character::kConqueror || (st.character == character::kSettler && level >= 2) || level >= 3;
+    // Open1602: with teams at war for good every character fights.
+    const bool teams = presses_team_enemy(p);
+    const bool willing = st.character == character::kConqueror || (st.character == character::kSettler && level >= 2) ||
+                         level >= 3 || teams;
     if (!willing || !war_supplied(p) || (st.war_ended_ms != 0 && now_ms() - st.war_ended_ms < kWarRestMs)) {
         return;
     }
@@ -750,7 +763,8 @@ void Engine::war_plan(AiPlayer& p, bool broke) {
     // limit.
     // Merlin (2026-11-24): an island its war frees it may settle above its city limit, so with the
     // scaled limit the limit no longer stops the war.
-    if (rivals() && !war_settles(settle_room(p), war_colony_affordable(p))) {
+    // An enemy team is fought to be razed, whoever settles there afterwards.
+    if (rivals() && !teams && !war_settles(settle_room(p), war_colony_affordable(p))) {
         return;
     }
     const Balance& bal = m_world.balance();
@@ -761,7 +775,7 @@ void Engine::war_plan(AiPlayer& p, bool broke) {
     for (std::size_t bi = 0; bi < st.stances.size(); ++bi) {
         const auto b = static_cast<PlayerId>(bi);
         const Player* pl = m_world.player(b);
-        if (pl == nullptr || (pl->role == PlayerRole::Human && level == 0) || spares(b)) {
+        if (pl == nullptr || (pl->role == PlayerRole::Human && level == 0) || spares(p, b)) {
             continue;
         }
         if (st.stances[bi] != stance::kPressure || m_world.diplomacy().war_barred(p.player, b, now_ms())) {
@@ -809,6 +823,15 @@ void Engine::war_plan(AiPlayer& p, bool broke) {
     log(p, "declares war on player %u (war plan, %u soldiers, strength %u against %u%s)", best, units, own,
         view(p).threat(best), best_motive ? ", for an island that grows a crop it lacks" : "");
     start_war(p, best);
+}
+
+bool Engine::presses_team_enemy(const AiPlayer& p) const {
+    for (std::size_t bi = 0; bi < p.strategy.stances.size(); ++bi) {
+        if (p.strategy.stances[bi] == stance::kPressure && team_enemies(m_world, p.player, static_cast<PlayerId>(bi))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Engine::war_target_in_reach(AiPlayer& p, PlayerId b) {
@@ -897,12 +920,12 @@ bool Engine::war_supplied(AiPlayer& p) {
 
 bool Engine::home_food_lasts(const AiPlayer& p, const City& home, std::uint64_t minutes) const {
     // The home city grows the food it eats; Open1602: the aggressor's home may make up the rest
-    // from its stock for `minutes`.
+    // from its stock for `minutes`, as may who fights an enemy team.
     const std::uint8_t food = m_buildings.food_ware();
     const std::uint32_t eaten = demand(home, food);
     const std::uint32_t grown = supply(home, food);
     const std::uint32_t shortfall = eaten > grown ? eaten - grown : 0;
-    return home_fed(aggressor(p), shortfall, home.stock(food), minutes);
+    return home_fed(aggressor(p) || presses_team_enemy(p), shortfall, home.stock(food), minutes);
 }
 
 bool Engine::home_fed(bool aggressor, std::uint32_t shortfall, std::uint64_t held, std::uint64_t minutes) noexcept {
@@ -1020,22 +1043,24 @@ std::uint64_t Engine::war_rest_ms(const AiPlayer& p) const {
     return aggressor(p) ? kAggressorRestMinutes[std::min<std::uint8_t>(difficulty(), 3)] * 60'000 : kWarRestMs;
 }
 
-bool Engine::spares(PlayerId b) const {
+bool Engine::spares(const AiPlayer& p, PlayerId b) const {
     const Player* pl = m_world.player(b);  // ai-view: Regel: public role
-    return !m_sim.rules().computer_wars && pl != nullptr && pl->role == PlayerRole::Computer;
+    return !team_enemies(m_world, p.player, b) && !m_sim.rules().computer_wars && pl != nullptr &&
+           pl->role == PlayerRole::Computer;
 }
 
 bool Engine::surprise_target(const AiPlayer& p, PlayerId b) const {
     const Player* pl = m_world.player(b);  // ai-view: Regel: public role, status and faction
     const Diplomacy& d = m_world.diplomacy();
-    return b != p.player && pl != nullptr && pl->status == PlayerStatus::Playing && !spares(b) &&
+    return b != p.player && pl != nullptr && pl->status == PlayerStatus::Playing && !spares(p, b) &&
            // At peace or already at war (one that declared, or ignores its peace offer): the same
            // rules for either role. On the easiest level a human at peace is spared.
            (pl->role == PlayerRole::Computer ||
             (pl->role == PlayerRole::Human &&
              (difficulty() != 0 || d.relation(p.player, b).peace != Treaty::Signed))) &&
            m_world.behaviour(*pl) == FactionBehaviour::Settlers && !d.war_barred(p.player, b, now_ms()) &&
-           !appeased_by(p, b) && d.mood(m_world, p.player, b, 0, now_ms(), false) < kAggressorWarMood;
+           (team_enemies(m_world, p.player, b) ||
+            (!appeased_by(p, b) && d.mood(m_world, p.player, b, 0, now_ms(), false) < kAggressorWarMood));
 }
 
 bool Engine::aggressor_solvent(const AiPlayer& p) const {
@@ -1099,7 +1124,7 @@ bool Engine::conquest_ready(AiPlayer& p) {
     // The aggressor's gold kept for a colony under way is not the war's (army_cash).
     return counts[0] + counts[1] + counts[2] + counts[3] >= bal.ai_war_units &&
            army_cash(p) >= static_cast<std::int64_t>(bal.ai_war_money) && war_supplied(p) && war_carried(p) &&
-           war_settles(settle_room(p), war_colony_affordable(p));
+           (presses_team_enemy(p) || war_settles(settle_room(p), war_colony_affordable(p)));
 }
 
 bool Engine::reinforce_port(AiPlayer& p, const City& port) {
@@ -1381,8 +1406,8 @@ void Engine::alliances(AiPlayer& p, std::uint64_t last_look_ms, bool broke) {
     }
     for (std::size_t bi = 0; bi < players; ++bi) {
         const auto b = static_cast<PlayerId>(bi);
-        if (b == p.player || !settler(b)) {
-            continue;
+        if (b == p.player || !settler(b) || teams_bind(m_world, p.player, b)) {
+            continue;  // the treaties of fixed teams stay as they are
         }
         const Relation& rel = d.relation(p.player, b);
         const std::int32_t mood = d.mood(m_world, p.player, b, 0, now);
@@ -1462,7 +1487,7 @@ void Engine::alliances(AiPlayer& p, std::uint64_t last_look_ms, bool broke) {
                     continue;
                 }
             }
-            if (st.war_target == kNoPlayer && !broke && !resting && !spares(x) && !d.war_barred(p.player, x, now) &&
+            if (st.war_target == kNoPlayer && !broke && !resting && !spares(p, x) && !d.war_barred(p.player, x, now) &&
                 !appeased_by(p, x) && d.relation(p.player, x).peace != Treaty::None && asked(a, x) && war_supplied(p)) {
                 log(p, "joins its ally %u in the war on player %u", a, x);
                 start_war(p, x);
